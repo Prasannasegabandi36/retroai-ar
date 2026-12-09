@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RetroAI AR Energy Audit</title>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#13242e;--mag:#d6127e;--sun:#ff8a1f;--ok:#0f9d58;--sea:#bfe3ee}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#000;color:#fff;font:15px/1.4 Overpass,system-ui,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none}
+#cam,#pic{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#ov{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+.top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;background:linear-gradient(rgba(0,0,0,.65),transparent);z-index:5}
+.top h1{font-size:17px;font-weight:800}
+#status{margin-top:6px;display:inline-block;padding:6px 12px;border-radius:99px;background:rgba(19,36,46,.85);font-weight:600;font-size:14px}
+#status.hot{background:var(--sun);color:#1b1200}
+#stack{position:fixed;z-index:4;width:min(230px,58vw);display:grid;gap:6px;pointer-events:none;transition:left .25s,top .25s}
+.lab{background:rgba(255,255,255,.96);color:var(--ink);border-radius:10px;padding:7px 10px 7px 36px;position:relative;box-shadow:0 4px 14px rgba(0,0,0,.4);font-size:13px;line-height:1.25;animation:pop .3s both}
+.lab b{display:block;font-size:13.5px}
+.lab i{font-style:normal;color:var(--ok);font-weight:800;font-size:12px}
+.lab span.n{position:absolute;left:8px;top:8px;width:21px;height:21px;border-radius:50%;background:var(--mag);color:#fff;font-weight:800;font-size:12px;display:grid;place-items:center}
+@keyframes pop{from{opacity:0;transform:scale(.8)}to{opacity:1;transform:none}}
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:5;padding:10px 12px calc(env(safe-area-inset-bottom) + 12px);background:linear-gradient(transparent,rgba(0,0,0,.8) 30%)}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 8px;scrollbar-width:none}
+.chips button{flex:none;min-height:44px;padding:0 16px;border-radius:99px;border:1.5px solid rgba(255,255,255,.5);background:rgba(19,36,46,.75);color:#fff;font:600 14px Overpass,sans-serif}
+.chips button[aria-pressed=true]{background:#fff;color:var(--ink);border-color:#fff}
+.row{display:flex;gap:8px}
+.row button{flex:1;min-height:44px;border-radius:12px;border:0;font:700 14px Overpass,sans-serif;background:rgba(255,255,255,.18);color:#fff}
+#detail{max-height:38vh;overflow:auto;background:#fff;color:var(--ink);border-radius:14px;padding:12px 14px;margin-bottom:8px;display:none}
+#detail.open{display:block}
+#detail h2{font-size:16px;margin-bottom:6px}
+#detail li{margin:0 0 8px 18px;font-size:14px}
+#detail small{color:#5b6b73}
+#start{position:fixed;inset:0;z-index:9;background:var(--ink);display:grid;place-items:center;padding:24px;text-align:center}
+#start h1{font-size:28px;font-weight:800;line-height:1.1;margin-bottom:10px}
+#start p{color:#bcd0d8;max-width:34ch;margin:0 auto 20px}
+#start button,#start label{display:flex;align-items:center;justify-content:center;width:min(300px,80vw);min-height:50px;margin:10px auto;border-radius:14px;border:0;font:800 16px Overpass,sans-serif;background:var(--mag);color:#fff;cursor:pointer}
+#start label{background:transparent;border:2px solid #bcd0d8;color:#e8eef0}
+#start input{display:none}
+#err{color:#ffb3c7;margin-top:12px;font-size:14px}
+.tap{position:fixed;inset:0;z-index:2}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<img id="pic" alt="" hidden>
+<canvas id="ov"></canvas>
+<div class="tap" id="tap"></div>
+
+<div class="top"><h1>RetroAI AR Energy Audit</h1><div id="status">Point the phone at a sunny window</div></div>
+<div id="stack"></div>
+
+<div class="sheet">
+  <div id="detail"></div>
+  <div class="chips" id="chips"></div>
+  <div class="row"><button id="more">Show details</button><button id="freeze">Freeze view</button></div>
+</div>
+
+<div id="start">
+  <div>
+    <h1>Point your phone at the room</h1>
+    <p>Hold it towards the window where the sun's heat comes in. RetroAI finds the hot zone and pins the fixes on it.</p>
+    <button id="go">Start camera</button>
+    <label>Use a photo instead<input type="file" id="file" accept="image/*"></label>
+    <div id="err"></div>
+  </div>
+</div>
+
+<script>
+{
+// The 5 RetroAI actions, word for word
+const A=[
+  'Seal gaps in sliding door aluminum tracks with weather-stripping and silicone sealant',
+  'Introduce indoor air-purifying plants like Snake plants and Areca palms near the entrance',
+  'Replace dark heavy curtains with light-colored thermal-insulated honeycomb blinds',
+  'Replace decorative incandescent string lights with solar-powered LED micro-strings',
+  'Ensure central floor area remains clear of dark obstructions to maximize ceramic floor reflection'
+];
+const RECS={
+  auto:{name:'Sun heat (auto)',items:[[2,'Sun heat entering: blinds block it','~45 kWh/mo'],[0,'Hot air leaks in through the track gaps','~38 kWh/mo']]},
+  door:{name:'Sliding door',items:[[0,'Hot air leaks in through the track gaps','~38 kWh/mo']]},
+  entrance:{name:'Entrance',items:[[1,'Cleaner air, so fans and ventilation run less','~8 kWh/mo']]},
+  curtain:{name:'Curtains',items:[[2,'Honeycomb cells trap air and keep daylight in','~45 kWh/mo']]},
+  lights:{name:'String lights',items:[[3,'No grid power, much less heat','~42 kWh/mo']]},
+  floor:{name:'Floor',items:[[4,'Light floor bounces daylight, lights go on later','~12 kWh/mo']]}
+};
+const seen=new Set();
+const $=id=>document.getElementById(id);
+const cam=$('cam'),pic=$('pic'),ov=$('ov'),ctx=ov.getContext('2d'),stack=$('stack'),statusEl=$('status');
+const sc=document.createElement('canvas'),g=sc.getContext('2d',{willReadFrequently:true});
+const GX=16,GY=12;
+let src=null,mode='auto',frozen=false,anchor={x:.5,y:.45},box=null,found=false,heat='',lastKey='';
+let W=0,H=0,dpr=1;
+
+function size(){dpr=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;ov.width=W*dpr;ov.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);}
+addEventListener('resize',size);size();
+
+function dims(){return src===cam?[cam.videoWidth,cam.videoHeight]:[pic.naturalWidth,pic.naturalHeight];}
+// map normalised source coords to screen (object-fit: cover)
+function toScreen(nx,ny){const [vw,vh]=dims(),s=Math.max(W/vw,H/vh);return {x:(W-vw*s)/2+nx*vw*s,y:(H-vh*s)/2+ny*vh*s};}
+function toNorm(x,y){const [vw,vh]=dims(),s=Math.max(W/vw,H/vh);return {x:(x-(W-vw*s)/2)/(vw*s),y:(y-(H-vh*s)/2)/(vh*s)};}
+
+function analyse(){
+  const [vw,vh]=dims();if(!vw)return;
+  sc.width=64;sc.height=Math.max(24,Math.round(64*vh/vw));
+  g.drawImage(src,0,0,sc.width,sc.height);
+  const d=g.getImageData(0,0,sc.width,sc.height).data,cw=sc.width/GX,ch=sc.height/GY,cells=[];let tot=0;
+  for(let j=0;j<GY;j++)for(let i=0;i<GX;i++){let s=0,n=0;
+    for(let y=Math.floor(j*ch);y<Math.floor((j+1)*ch);y++)for(let x=Math.floor(i*cw);x<Math.floor((i+1)*cw);x++){const k=(y*sc.width+x)*4;s+=.299*d[k]+.587*d[k+1]+.114*d[k+2];n++;}
+    const l=n?s/n:0;cells.push({i,j,l});tot+=l;}
+  const mean=tot/cells.length,max=Math.max(...cells.map(c=>c.l)),th=Math.max(185,mean+45);
+  const hot=cells.filter(c=>c.l>=th&&c.l>=max-40);
+  found=hot.length>=2;
+  const share=hot.length/cells.length;
+  heat=share>.15?'HIGH':share>.05?'MEDIUM':'LOW';
+  if(found){
+    const nb={x0:Math.min(...hot.map(c=>c.i))/GX,y0:Math.min(...hot.map(c=>c.j))/GY,x1:(Math.max(...hot.map(c=>c.i))+1)/GX,y1:(Math.max(...hot.map(c=>c.j))+1)/GY};
+    box=box?{x0:box.x0+(nb.x0-box.x0)*.3,y0:box.y0+(nb.y0-box.y0)*.3,x1:box.x1+(nb.x1-box.x1)*.3,y1:box.y1+(nb.y1-box.y1)*.3}:nb;
+  }
+}
+
+function region(){
+  if(mode==='auto')return found&&box?box:null;
+  const r=.14;return {x0:anchor.x-r,y0:anchor.y-r,x1:anchor.x+r,y1:anchor.y+r};
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  const r=region();
+  if(!r){stack.innerHTML='';lastKey='';return;}
+  const a=toScreen(r.x0,r.y0),b=toScreen(r.x1,r.y1),cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,bw=b.x-a.x,bh=b.y-a.y;
+  // heat glow
+  const col=mode==='auto'?'255,138,31':'214,18,126';
+  const gr=ctx.createRadialGradient(cx,cy,0,cx,cy,Math.max(bw,bh)*.8);
+  gr.addColorStop(0,`rgba(${col},.45)`);gr.addColorStop(1,`rgba(${col},0)`);
+  ctx.fillStyle=gr;ctx.fillRect(a.x-bw,a.y-bh,bw*3,bh*3);
+  // corner brackets
+  ctx.strokeStyle=`rgb(${col})`;ctx.lineWidth=4;ctx.lineCap='round';const L=Math.min(28,bw/3,bh/3);
+  [[a.x,a.y,1,1],[b.x,a.y,-1,1],[a.x,b.y,1,-1],[b.x,b.y,-1,-1]].forEach(([x,y,sx,sy])=>{ctx.beginPath();ctx.moveTo(x+sx*L,y);ctx.lineTo(x,y);ctx.lineTo(x,y+sy*L);ctx.stroke();});
+  // labels
+  const key=mode;
+  if(key!==lastKey){lastKey=key;RECS[mode].items.forEach(it=>seen.add(it[0]));renderDetail();
+    stack.innerHTML=RECS[mode].items.map((it,i)=>`<div class="lab" style="animation-delay:${i*.1}s"><span class="n">${it[0]+1}</span><b>${A[it[0]]}</b><i>${it[2]}</i></div>`).join('');}
+  const sw=stack.offsetWidth,sh=stack.offsetHeight;
+  let sx=b.x+16;if(sx+sw>W-8)sx=a.x-16-sw;if(sx<8)sx=Math.max(8,Math.min(W-sw-8,cx-sw/2));
+  let sy=Math.max(90,Math.min(H-sh-170,cy-sh/2));
+  stack.style.left=sx+'px';stack.style.top=sy+'px';
+  ctx.strokeStyle='rgba(255,255,255,.9)';ctx.lineWidth=2;ctx.setLineDash([5,5]);
+  ctx.beginPath();ctx.moveTo(sx>cx?b.x:a.x,cy);ctx.lineTo(sx>cx?sx:sx+sw,sy+sh/2);ctx.stroke();ctx.setLineDash([]);
+}
+
+function setStatus(){
+  if(mode==='auto'){
+    if(found){statusEl.textContent='Sun heat entering here · heat gain '+heat;statusEl.className='hot';}
+    else{statusEl.textContent='Point the phone at a sunny window';statusEl.className='';}
+  }else{statusEl.textContent=RECS[mode].name+' · tap the screen to place it';statusEl.className='';}
+}
+
+function tick(){
+  if(src&&!frozen){try{if(mode==='auto')analyse()}catch(e){}}
+  if(src){draw();setStatus();}
+  requestAnimationFrame(tick);
+}
+
+$('chips').innerHTML=Object.keys(RECS).map(k=>`<button data-m="${k}" aria-pressed="${k==='auto'}">${RECS[k].name}</button>`).join('');
+$('chips').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;mode=b.dataset.m;
+  document.querySelectorAll('.chips button').forEach(x=>x.setAttribute('aria-pressed',x===b));lastKey='';renderDetail();});
+$('tap').addEventListener('click',e=>{if(mode==='auto')return;const n=toNorm(e.clientX,e.clientY);anchor={x:Math.min(.9,Math.max(.1,n.x)),y:Math.min(.9,Math.max(.1,n.y))};});
+
+function renderDetail(){
+  const cur=new Map(RECS[mode].items.map(it=>[it[0],it]));
+  $('detail').innerHTML=`<h2>RetroAI actions (${seen.size} of 5 shown)</h2><ul style="list-style:none;padding:0">${A.map((t,i)=>{const it=cur.get(i);
+    return `<li style="margin:0 0 8px;padding-left:26px;position:relative;${it?'font-weight:700':''}"><span style="position:absolute;left:0;color:${seen.has(i)?'#0f9d58':'#b9c3c8'};font-weight:800">${seen.has(i)?'✓':'○'}</span>${t}${it?`<br><small>${it[1]} · ${it[2]} (estimate)</small>`:''}</li>`}).join('')}</ul><small>Hot zone found from camera brightness. Savings are sample estimates.</small>`;
+}
+renderDetail();
+$('more').addEventListener('click',()=>{const o=$('detail').classList.toggle('open');$('more').textContent=o?'Hide details':'Show details';});
+$('freeze').addEventListener('click',()=>{frozen=!frozen;if(src===cam){frozen?cam.pause():cam.play();}$('freeze').textContent=frozen?'Resume':'Freeze view';});
+
+$('go').addEventListener('click',async()=>{
+  try{
+    const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
+    cam.srcObject=st;await cam.play();src=cam;$('start').remove();
+  }catch(err){$('err').textContent='Camera could not start. Open this page over https and allow camera access, or use a photo.';}
+});
+$('file').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;
+  pic.onload=()=>{cam.remove();pic.hidden=false;src=pic;$('start').remove();};pic.src=URL.createObjectURL(f);});
+tick();
+}
+</script>
+</body>
+</html>
