@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RetroAI AR Energy Audit</title>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#13242e;--mag:#d6127e;--ok:#0f9d58;--sun:#ff8a1f}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;font:15px/1.4 Overpass,system-ui,sans-serif;background:var(--ink);color:#fff}
+#land{min-height:100%;display:grid;place-items:center;padding:28px;text-align:center}
+#land h1{font-size:30px;font-weight:800;line-height:1.1;margin-bottom:12px}
+#land p{color:#bcd0d8;max-width:36ch;margin:0 auto 18px}
+#land ol{text-align:left;max-width:36ch;margin:0 auto 20px;padding-left:20px;color:#e8eef0}
+#land li{margin-bottom:6px}
+.big{display:flex;align-items:center;justify-content:center;width:min(320px,86vw);min-height:52px;margin:10px auto;border-radius:14px;border:0;font:800 16px Overpass,sans-serif;background:var(--mag);color:#fff;text-decoration:none;cursor:pointer}
+.big.alt{background:transparent;border:2px solid #bcd0d8;color:#e8eef0}
+.big:disabled{opacity:.4}
+#note{color:#ffcf9e;font-size:14px;margin-top:10px;max-width:36ch;margin-inline:auto}
+/* AR overlay */
+#ui{position:fixed;inset:0;pointer-events:none;display:none}
+#ui.on{display:block}
+.top{position:absolute;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 12px) 14px 14px;background:linear-gradient(rgba(0,0,0,.6),transparent)}
+#msg{display:inline-block;padding:8px 14px;border-radius:99px;background:rgba(19,36,46,.9);font-weight:700;font-size:14px;max-width:100%}
+#msg.ready{background:#fff;color:var(--ink)}
+.bot{position:absolute;left:0;right:0;bottom:0;padding:10px 12px calc(env(safe-area-inset-bottom) + 12px);background:linear-gradient(transparent,rgba(0,0,0,.75) 30%);pointer-events:auto}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;scrollbar-width:none}
+.chips button{flex:none;min-height:46px;padding:0 14px;border-radius:99px;border:1.5px solid rgba(255,255,255,.5);background:rgba(19,36,46,.8);color:#fff;font:700 14px Overpass,sans-serif;display:flex;align-items:center;gap:6px}
+.chips button[aria-pressed=true]{background:#fff;color:var(--ink);border-color:#fff}
+.chips .n{width:22px;height:22px;border-radius:50%;background:var(--mag);color:#fff;display:grid;place-items:center;font-size:12px}
+.chips .done .n{background:var(--ok)}
+.row{display:flex;gap:8px}
+.row button{flex:1;min-height:46px;border-radius:12px;border:0;font:700 14px Overpass,sans-serif;background:rgba(255,255,255,.2);color:#fff}
+#count{text-align:center;font-size:13px;color:#cfe;margin-bottom:6px}
+</style>
+</head>
+<body>
+<div id="land">
+  <div>
+    <h1>RetroAI AR Energy Audit</h1>
+    <p>See RetroAI's energy fixes pinned in 3D on your own room.</p>
+    <ol>
+      <li>Tap <b>Start AR</b> and slowly move the phone so it sees the floor and walls.</li>
+      <li>Pick an action at the bottom.</li>
+      <li>Point the ring at the door, window, entrance, lights or floor and tap the screen. The fix stays fixed there as you walk around.</li>
+    </ol>
+    <button class="big" id="start" disabled>Checking AR support…</button>
+    <a class="big alt" href="camera.html">Camera mode (iPhone / any phone)</a>
+    <div id="note"></div>
+  </div>
+</div>
+
+<div id="ui">
+  <div class="top"><span id="msg">Move the phone slowly to find a surface</span></div>
+  <div class="bot" id="bot">
+    <div id="count">0 of 5 actions placed</div>
+    <div class="chips" id="chips"></div>
+    <div class="row"><button id="undo">Undo</button><button id="clear">Clear all</button><button id="exit">Exit AR</button></div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const A=[
+  {t:'Seal gaps in sliding door aluminum tracks with weather-stripping and silicone sealant',s:'Sliding door',k:'~38 kWh/mo saved',heat:true},
+  {t:'Introduce indoor air-purifying plants like Snake plants and Areca palms near the entrance',s:'Entrance',k:'~8 kWh/mo saved'},
+  {t:'Replace dark heavy curtains with light-colored thermal-insulated honeycomb blinds',s:'Curtains / window',k:'~45 kWh/mo saved',heat:true},
+  {t:'Replace decorative incandescent string lights with solar-powered LED micro-strings',s:'String lights',k:'~42 kWh/mo saved'},
+  {t:'Ensure central floor area remains clear of dark obstructions to maximize ceramic floor reflection',s:'Floor',k:'~12 kWh/mo saved'}
+];
+const $=id=>document.getElementById(id);
+let cur=0,session=null,hitSource=null,placed=[];
+
+// three.js scene
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;renderer.domElement.style.display='none';
+document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.01,40);
+scene.add(new THREE.HemisphereLight(0xffffff,0x445566,1.2));
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+
+// reticle that sits on detected surfaces
+const reticle=new THREE.Mesh(new THREE.RingGeometry(.07,.09,40).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:0xffffff}));
+reticle.matrixAutoUpdate=false;reticle.visible=false;scene.add(reticle);
+const dot=new THREE.Mesh(new THREE.CircleGeometry(.015,20).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:0xd6127e}));
+reticle.add(dot);
+
+function wrap(g,text,max){const w=text.split(' '),lines=[];let l='';
+  for(const x of w){const t=l?l+' '+x:x;if(g.measureText(t).width>max&&l){lines.push(l);l=x;}else l=t;}
+  if(l)lines.push(l);return lines;}
+
+function cardTexture(i){
+  const c=document.createElement('canvas'),g=c.getContext('2d'),Wd=1024;
+  g.font='700 46px Overpass, sans-serif';
+  const lines=wrap(g,A[i].t,Wd-220),Hd=150+lines.length*58+60;
+  c.width=Wd;c.height=Hd;
+  g.fillStyle='rgba(255,255,255,.96)';g.beginPath();
+  if(g.roundRect)g.roundRect(0,0,Wd,Hd,40);else g.rect(0,0,Wd,Hd);g.fill();
+  g.fillStyle='#d6127e';g.beginPath();g.arc(90,90,52,0,7);g.fill();
+  g.fillStyle='#fff';g.font='800 56px Overpass, sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(String(i+1),90,93);
+  g.textAlign='left';g.textBaseline='alphabetic';
+  g.fillStyle='#5b6b73';g.font='700 34px Overpass, sans-serif';g.fillText('RetroAI · '+A[i].s,170,80);
+  g.fillStyle='#13242e';g.font='700 46px Overpass, sans-serif';
+  lines.forEach((ln,k)=>g.fillText(ln,170,150+k*58));
+  g.fillStyle='#0f9d58';g.font='800 38px Overpass, sans-serif';g.fillText(A[i].k+' (estimate)',170,150+lines.length*58+30);
+  const tex=new THREE.CanvasTexture(c);tex.anisotropy=4;
+  return {tex,aspect:Hd/Wd};
+}
+
+function makePin(i,matrix){
+  const grp=new THREE.Group(),base=new THREE.Vector3(),q=new THREE.Quaternion(),s=new THREE.Vector3();
+  new THREE.Matrix4().fromArray(matrix).decompose(base,q,s);
+  grp.position.copy(base);
+  // marker on the surface
+  const ring=new THREE.Mesh(new THREE.RingGeometry(.05,.075,40).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:0xd6127e,side:THREE.DoubleSide}));
+  ring.quaternion.copy(q);grp.add(ring);
+  const ball=new THREE.Mesh(new THREE.SphereGeometry(.025,20,16),new THREE.MeshStandardMaterial({color:0xd6127e}));grp.add(ball);
+  // pulsing heat ring for heat-related fixes
+  let pulse=null;
+  if(A[i].heat){pulse=new THREE.Mesh(new THREE.RingGeometry(.09,.13,48).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:0xff8a1f,transparent:true,opacity:.6,side:THREE.DoubleSide}));pulse.quaternion.copy(q);grp.add(pulse);}
+  // stem and card
+  const h=.32;
+  const stem=new THREE.Mesh(new THREE.CylinderGeometry(.004,.004,h,8),new THREE.MeshBasicMaterial({color:0xffffff}));
+  stem.position.y=h/2;grp.add(stem);
+  const {tex,aspect}=cardTexture(i),w=.34;
+  const card=new THREE.Mesh(new THREE.PlaneGeometry(w,w*aspect),new THREE.MeshBasicMaterial({map:tex,transparent:true,side:THREE.DoubleSide,depthTest:false}));
+  card.renderOrder=10;card.position.y=h+w*aspect/2;grp.add(card);
+  grp.userData={i,card,pulse,t0:performance.now()};
+  grp.scale.setScalar(.01);
+  scene.add(grp);placed.push(grp);
+}
+
+function renderChips(){
+  const done=new Set(placed.map(p=>p.userData.i));
+  $('chips').innerHTML=A.map((a,i)=>`<button data-i="${i}" aria-pressed="${i===cur}" class="${done.has(i)?'done':''}"><span class="n">${done.has(i)?'✓':i+1}</span>${a.s}</button>`).join('');
+  $('count').textContent=done.size+' of 5 actions placed';
+}
+$('chips').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;cur=+b.dataset.i;renderChips();});
+// stop taps on the bottom panel from also placing a pin
+$('bot').addEventListener('beforexrselect',e=>e.preventDefault());
+$('undo').addEventListener('click',()=>{const p=placed.pop();if(p)scene.remove(p);renderChips();});
+$('clear').addEventListener('click',()=>{placed.forEach(p=>scene.remove(p));placed=[];renderChips();});
+$('exit').addEventListener('click',()=>{if(session)session.end();});
+
+function onSelect(){
+  if(!reticle.visible)return;
+  makePin(cur,reticle.matrix.toArray());
+  const done=new Set(placed.map(p=>p.userData.i));
+  for(let k=1;k<=5;k++){const n=(cur+k)%5;if(!done.has(n)){cur=n;break;}}
+  renderChips();
+}
+
+const camPos=new THREE.Vector3();
+renderer.setAnimationLoop((t,frame)=>{
+  if(frame&&hitSource){
+    const hits=frame.getHitTestResults(hitSource);
+    if(hits.length){const pose=hits[0].getPose(renderer.xr.getReferenceSpace());
+      reticle.visible=true;reticle.matrix.fromArray(pose.transform.matrix);
+      $('msg').textContent='Tap to place '+(cur+1)+': '+A[cur].s;$('msg').className='ready';}
+    else{reticle.visible=false;$('msg').textContent='Move the phone slowly to find a surface';$('msg').className='';}
+  }
+  const xrCam=renderer.xr.isPresenting?renderer.xr.getCamera(camera):camera;
+  camPos.setFromMatrixPosition(xrCam.matrixWorld);
+  for(const p of placed){
+    const u=p.userData,age=(t-u.t0)/1000;
+    if(isFinite(age)&&p.scale.x<1)p.scale.setScalar(Math.min(1,Math.max(.01,age*4)));
+    // card turns to face the viewer
+    const look=camPos.clone();look.y=p.position.y+u.card.position.y;
+    u.card.lookAt(look);
+    if(u.pulse){const k=(t/900)%1;u.pulse.scale.setScalar(1+k*1.5);u.pulse.material.opacity=.6*(1-k);}
+  }
+  renderer.render(scene,camera);
+});
+
+async function startAR(){
+  try{
+    session=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test'],optionalFeatures:['dom-overlay'],domOverlay:{root:$('ui')}});
+    renderer.xr.setReferenceSpaceType('local');
+    await renderer.xr.setSession(session);
+    const viewer=await session.requestReferenceSpace('viewer');
+    hitSource=await session.requestHitTestSource({space:viewer});
+    session.addEventListener('select',onSelect);
+    session.addEventListener('end',()=>{hitSource=null;session=null;reticle.visible=false;$('ui').classList.remove('on');$('land').style.display='';renderer.domElement.style.display='none';});
+    $('land').style.display='none';$('ui').classList.add('on');renderer.domElement.style.display='block';renderChips();
+  }catch(err){$('note').textContent='AR could not start: '+(err&&err.message||err)+'. Try Camera mode.';}
+}
+
+(async()=>{
+  const b=$('start');
+  let ok=false;
+  try{ok=!!(navigator.xr&&await navigator.xr.isSessionSupported('immersive-ar'));}catch(e){}
+  if(ok){b.disabled=false;b.textContent='Start AR';b.addEventListener('click',startAR);}
+  else{b.textContent='3D AR not available here';
+    $('note').textContent='3D AR needs Chrome on an ARCore Android phone, opened over https. On iPhone, use Camera mode.';}
+})();
+renderChips();
+}
+</script>
+</body>
+</html>
